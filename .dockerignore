@@ -1,0 +1,16 @@
+# .dockerignore
+*
+!pom.xml
+!src/**
+!mvnw
+!.mvn/**
+
+# output build
+target
+!target/*.jar
+
+# IDE / VCS
+.idea
+*.iml
+.git
+.gitignore
