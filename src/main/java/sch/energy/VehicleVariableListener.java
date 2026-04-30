@@ -5,9 +5,6 @@ import ai.timefold.solver.core.api.score.director.ScoreDirector;
 import sch.domain.*;
 
 import java.time.LocalDateTime;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 public class VehicleVariableListener implements ListVariableListener<SOptSolution, VehicleRoute, Stop> {
@@ -61,8 +58,15 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
 
         VehicleModel vehicleModel = route.getVehicleModel();
 
+        RoadNetwork roadNetwork = solution.getRoadNetwork();
+
         // 1. Setup Iniziale
-        LocalDateTime currentTime = LocalDateTime.now().withHour(8).withMinute(0).withSecond(0);
+        RoutingParams params = solution.getRoutingParams();
+
+        // Prendiamo il tempo reale, altrimenti fallback alle 8:00
+        LocalDateTime currentTime = (params != null && params.getDepartureTime() != null)
+                ? params.getDepartureTime()
+                : LocalDateTime.now().withHour(8).withMinute(0).withSecond(0);
         // Partiamo con l'energia attuale definita nel veicolo (SoC iniziale)
         double currentEnergyJ = vehicleModel.getCurrentEnergyJ();
         double maxEnergyJ = vehicleModel.getTotalEnergyJ();
@@ -71,13 +75,8 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
 
         // 2. Iterazione su tutte le fermate
         for (Stop stop : route.getStops()) {
-            // --- FIX: CALCOLO DISTANZA REALE (METRI) ---
-            // Ignoriamo parzialmente il roadNetwork se contiene distanze in gradi (piccole)
-            // e forziamo il calcolo geografico.
-            double distMeters = calculateDistanceMeters(previousNode.getLocation(), stop.getLocation());
-            // Creiamo un segmento volante con la distanza corretta
-            // Assumiamo velocità media 22 m/s (80 km/h)
-            RoadSegmentData segment = new RoadSegmentData(distMeters, 22.0, 0.0, 0);
+
+            RoadSegmentData segment = roadNetwork.segment(previousNode, stop);
 
             // Calcolo consumo e tempo
             double energyConsumed = energyModel.computeEnergyJ(segment, vehicleModel);
@@ -99,18 +98,70 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
                 hub.setEnergyOnArrival(currentEnergyJ);
                 scoreDirector.afterVariableChanged(hub, "energyOnArrival");
 
-                // --- LOGICA DI RICARICA (Il pezzo mancante!) ---
-                // Se siamo arrivati a un Hub (e non siamo morti per strada), ricarichiamo.
-                // Qui assumiamo una ricarica "Fast" fino al 100% prima di ripartire.
-                // In futuro potrai calcolare quanto tempo serve in base alla potenza (kW) dell'Hub.
-                double energyCharged = 0.0;
-                if (currentEnergyJ > 0) {
-                    energyCharged = maxEnergyJ - currentEnergyJ;
-                    // Simuliamo tempo di ricarica (es. 30 min fisso per ora)
-                    currentTime = currentTime.plusMinutes(45);
-                    // Reset energia al massimo per il prossimo tratto
-                    currentEnergyJ = maxEnergyJ;
+                // =================================================================
+                // CALCOLO DEL CARICO DI BASE DINAMICO BASATO SULL'ORA
+                // =================================================================
+                double dynamicBaseLoadJ = hub.getCurrentBaseLoadJ(); // Fallback iniziale
+
+                if (hub.getOccupancyCurve() != null) {
+                    int hour = currentTime.getHour();
+                    int minute = currentTime.getMinute();
+
+                    // Otteniamo la percentuale esatta dalla curva
+                    double occupancyPct = hub.getOccupancyCurve().getExactOccupancy(hour, minute);
+
+                    // Calcoliamo quanti Joule della capacità totale sono attualmente occupati
+                    dynamicBaseLoadJ = hub.getTotalEnergyCapacityJ() * (occupancyPct / 100.0);
                 }
+
+                // Aggiorniamo la variabile nell'Hub affinché il Constraint Provider la legga correttamente!
+                if (!Objects.equals(hub.getCurrentBaseLoadJ(), dynamicBaseLoadJ)) {
+                    scoreDirector.beforeVariableChanged(hub, "currentBaseLoadJ");
+                    hub.setCurrentBaseLoadJ(dynamicBaseLoadJ);
+                    scoreDirector.afterVariableChanged(hub, "currentBaseLoadJ");
+                }
+                // =================================================================
+
+                // --- LOGICA DI RICARICA ---
+                // 1. Leggiamo la decisione del solver (di default 100 se non l'ha ancora impostata)
+                int chosenPercentage = hub.getTargetChargePercentage() != null ? hub.getTargetChargePercentage() : 100;
+
+                // 2. Qual è l'energia "obiettivo" per la batteria in base alla percentuale scelta?
+                double targetEnergyJ = maxEnergyJ * (chosenPercentage / 100.0);
+
+                // 3. Quanta energia MANCA fisicamente per raggiungere l'obiettivo?
+                double energyNeededByVehicle = targetEnergyJ - currentEnergyJ;
+                if (energyNeededByVehicle < 0) energyNeededByVehicle = 0; // Se siamo già più carichi, non facciamo nulla
+
+                // 4. NUOVO: Calcoliamo il VERO limite prelevabile dall'Hub in base ai vincoli
+                // RicaricaMaxSicura = (CapacitàTotale * 0.90) - CaricoBase
+                double maxSafeHubCapacity = (hub.getTotalEnergyCapacityJ() * 0.90) - dynamicBaseLoadJ;
+                if (maxSafeHubCapacity < 0) maxSafeHubCapacity = 0; // Prevenzione se il base load è già fuori limite
+
+                // 5. La ricarica effettiva è il minimo tra quello che chiediamo e il limite SICURO dell'Hub
+                double energyCharged = Math.min(energyNeededByVehicle, maxSafeHubCapacity);
+
+                // Aggiorniamo la batteria del veicolo
+                currentEnergyJ += energyCharged;
+
+                double hubPowerWatts = 150000.0; // Colonnina Fast Charge da 150 kW
+                long timeSpentChargingSec = 0;
+
+                if (energyCharged > 0) {
+                    timeSpentChargingSec = (long) (energyCharged / hubPowerWatts);
+                    timeSpentChargingSec += 180; // + 3 minuti (parcheggio, pagamento, cavo)
+                }
+
+                // Il tempo scorre mentre l'auto è ferma a caricare!
+                currentTime = currentTime.plusSeconds(timeSpentChargingSec);
+
+                // Modifica 3: Salviamo l'orario di ripartenza nel nodo
+                if (!Objects.equals(hub.getDepartureTime(), currentTime)) {
+                    scoreDirector.beforeVariableChanged(hub, "departureTime");
+                    hub.setDepartureTime(currentTime);
+                    scoreDirector.afterVariableChanged(hub, "departureTime");
+                }
+
                 // Fondamentale: Scriviamo nell'Hub quanto abbiamo prelevato
                 if (!Objects.equals(hub.getEnergyChargedByVehicle(), energyCharged)) {
                     scoreDirector.beforeVariableChanged(hub, "energyChargedByVehicle");
@@ -125,8 +176,7 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
         if (route.getDestination() != null) {
             DestinationNode destination = route.getDestination();
 
-            double distFinal = calculateDistanceMeters(previousNode.getLocation(), destination.getLocation());
-            RoadSegmentData finalSegment = new RoadSegmentData(distFinal, 22.0, 0.0, 0);
+            RoadSegmentData finalSegment = roadNetwork.segment(previousNode, destination);
 
             double finalLegConsumption = energyModel.computeEnergyJ(finalSegment, vehicleModel);
             // L'energia residua finale sarà: Energia alla ripartenza dall'ultimo Hub - Consumo ultimo tratto
@@ -135,6 +185,7 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
             // Qui salviamo il CONSUMO TOTALE stimato per fini di ottimizzazione (Soft Score)
             // (È una metrica aggregata, non lo stato puntuale della batteria)
             double energyAtDest = currentEnergyJ - finalLegConsumption;
+            LocalDateTime arrivalAtDest = currentTime.plusSeconds((long) finalSegment.getTravelTimeSeconds());
 
             // 4. Salvataggio sulla VehicleRoute
             // Notifichiamo Timefold solo se il valore è cambiato per evitare loop infiniti
@@ -143,19 +194,13 @@ public class VehicleVariableListener implements ListVariableListener<SOptSolutio
                 route.setEnergyAtDestination(energyAtDest);
                 scoreDirector.afterVariableChanged(route, "energyAtDestination");
             }
+
+            if (route.getArrivalTimeAtDestination() == null || !route.getArrivalTimeAtDestination().equals(arrivalAtDest)) {
+                scoreDirector.beforeVariableChanged(route, "arrivalTimeAtDestination");
+                route.setArrivalTimeAtDestination(arrivalAtDest);
+                scoreDirector.afterVariableChanged(route, "arrivalTimeAtDestination");
+            }
         }
 
-    }
-
-    // Metodo helper per calcolare metri reali da coordinate GPS
-    private double calculateDistanceMeters(Location a, Location b) {
-        if (a == null || b == null) return 0.0;
-        // Approssimazione rapida per l'Italia (Lat ~45)
-        // 1 grado lat ~ 111km
-        // 1 grado lon ~ 78km
-        double dLat = (b.getLat() - a.getLat()) * 111000.0;
-        double dLon = (b.getLon() - a.getLon()) * 78000.0;
-
-        return Math.sqrt(dLat*dLat + dLon*dLon);
     }
 }

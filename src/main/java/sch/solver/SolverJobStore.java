@@ -49,7 +49,7 @@ public class SolverJobStore {
         SOptSolution copy = new SOptSolution(solution);
 
         // Assegna un ID univoco allo snapshot per distinguerlo nel frontend
-        copy.setSolutionId(jobId + "_step_" + (solutions.size() + 1));
+        //copy.setSolutionId(jobId + "_step_" + (solutions.size() + 1));
 
         solutions.add(copy);
 

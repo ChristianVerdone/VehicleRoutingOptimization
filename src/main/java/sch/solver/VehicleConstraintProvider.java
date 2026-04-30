@@ -21,11 +21,49 @@ public class VehicleConstraintProvider implements ConstraintProvider {
                 destinationBatteryRanOut(factory),
                 maxStopsExceeded(factory),
                 hubOverloadProtection(factory),
+                avoidBlacklistedHubs(factory),
 
                 // --- SOFT CONSTRAINTS (Obiettivi di ottimizzazione) ---
                 minimizeEnergyConsumption(factory),
-                minimizeStops(factory)
+                minimizeStops(factory),
+                minimizeChargingTime(factory)
         };
+    }
+
+    /**
+     * HARD: Banna gli Hub che sono stati inseriti nella Blacklist per trovare rotte alternative.
+     */
+    Constraint avoidBlacklistedHubs(ConstraintFactory factory) {
+        return factory.forEach(Hub.class)
+                // Filtriamo solo gli Hub che il solver sta provando a usare
+                .filter(hub -> hub.getEnergyChargedByVehicle() != null && hub.getEnergyChargedByVehicle() > 0)
+                // Uniamo i parametri di routing per leggere la blacklist
+                .join(RoutingParams.class)
+                // Il vincolo scatta se l'ID dell'hub è nella blacklist
+                .filter((hub, params) -> params.getBlacklistedHubIds().contains(hub.getId()))
+                // Penalità drastica e immediata
+                .penalizeLong(HardSoftLongScore.ONE_HARD, (hub, params) -> 1000L)
+                .asConstraint("Avoid Blacklisted Hubs");
+    }
+
+    /**
+     * SOFT: Minimizza il tempo di sosta alla colonnina.
+     * Dato che il tempo di sosta è proporzionale all'energia ricaricata,
+     * penalizziamo la quantità di Joule prelevata.
+     * Questo spinge il solver a scegliere percentuali di ricarica (es. 20% o 40%)
+     * invece del 100% se sono sufficienti per raggiungere la destinazione.
+     */
+    Constraint minimizeChargingTime(ConstraintFactory factory) {
+        return factory.forEach(Hub.class)
+                // Filtriamo solo gli Hub in cui abbiamo effettivamente caricato qualcosa
+                .filter(hub -> hub.getEnergyChargedByVehicle() != null && hub.getEnergyChargedByVehicle() > 0)
+                .penalizeLong(HardSoftLongScore.ONE_SOFT,
+                        hub -> {
+                            // Dividiamo per 1000 per convertire in kiloJoule e avere uno score più leggibile,
+                            // mantenendo comunque una pressione costante verso il risparmio di tempo/energia.
+                            return (long) (hub.getEnergyChargedByVehicle() / 1000.0);
+                        })
+                .asConstraint("Minimize Charging Time");
     }
 
     /**
@@ -42,15 +80,31 @@ public class VehicleConstraintProvider implements ConstraintProvider {
 
     /**
      * HARD: Hub Overload Protection.
-     * Verifica che (CaricoBase + RicaricaVeicolo) <= (CapacitàTotale * 0.90)
+     * Verifica che (CaricoBasePrevisto + RicaricaVeicolo) <= (CapacitàTotale * 0.90)
+     * Il CaricoBasePrevisto è calcolato dinamicamente dalla OccupancyCurve usando l'interpolazione lineare al minuto esatto di arrivo.
      */
     Constraint hubOverloadProtection(ConstraintFactory factory) {
         return factory.forEach(Hub.class)
-                // Filtriamo solo gli Hub che sono stati visitati e calcolati
-                .filter(hub -> hub.getEnergyChargedByVehicle() != null)
+                // Filtriamo solo gli Hub visitati, calcolati e con una curva e orario definiti
+                .filter(hub -> hub.getEnergyChargedByVehicle() != null
+                               && hub.getArrivalTime() != null
+                               && hub.getOccupancyCurve() != null)
                 .filter(hub -> {
                     double maxAllowed = hub.getTotalEnergyCapacityJ() * HUB_LOAD_PERCENTAGE_LIMIT;
-                    double currentTotalLoad = hub.getCurrentBaseLoadJ() + hub.getEnergyChargedByVehicle();
+
+                    // Estraiamo ora e minuti dall'orario di arrivo
+                    int hour = hub.getArrivalTime().getHour();
+                    int minute = hub.getArrivalTime().getMinute();
+
+                    // 1. Ottieni la percentuale di occupazione interpolata al minuto esatto
+                    double occupancyPercentage = hub.getOccupancyCurve().getExactOccupancy(hour, minute);
+
+                    // 2. Calcola il carico base in Joule a partire dalla percentuale
+                    // Nota: assumo che la lista contenga valori da 0 a 100. Se contiene valori da 0.0 a 1.0, rimuovi "/ 100.0"
+                    double currentBaseLoadJ = hub.getTotalEnergyCapacityJ() * (occupancyPercentage / 100.0);
+
+                    // 3. Somma il carico base stimato all'energia che preleverà il veicolo
+                    double currentTotalLoad = currentBaseLoadJ + hub.getEnergyChargedByVehicle();
 
                     // Il vincolo scatta se superiamo il limite
                     return currentTotalLoad > maxAllowed;
@@ -58,7 +112,14 @@ public class VehicleConstraintProvider implements ConstraintProvider {
                 .penalizeLong(HardSoftLongScore.ONE_HARD,
                         hub -> {
                             double maxAllowed = hub.getTotalEnergyCapacityJ() * HUB_LOAD_PERCENTAGE_LIMIT;
-                            double currentTotalLoad = hub.getCurrentBaseLoadJ() + hub.getEnergyChargedByVehicle();
+
+                            int hour = hub.getArrivalTime().getHour();
+                            int minute = hub.getArrivalTime().getMinute();
+
+                            double occupancyPercentage = hub.getOccupancyCurve().getExactOccupancy(hour, minute);
+                            double currentBaseLoadJ = hub.getTotalEnergyCapacityJ() * (occupancyPercentage / 100.0);
+
+                            double currentTotalLoad = currentBaseLoadJ + hub.getEnergyChargedByVehicle();
 
                             // Penalità proporzionale all'eccesso (diviso 1000 per gestire la scala dei Joule)
                             return (long) ((currentTotalLoad - maxAllowed) / 1000.0);
@@ -124,14 +185,44 @@ public class VehicleConstraintProvider implements ConstraintProvider {
     }
 
     /**
-     * SOFT: Minimizza il consumo totale di energia.
-     * Usa penalizeLong per gestire valori in Joule potenzialmente alti.
+     * SOFT: Minimizza il consumo energetico totale del viaggio.
+     * Calcoliamo l'energia fisica bruciata per muovere il veicolo.
      */
     Constraint minimizeEnergyConsumption(ConstraintFactory factory) {
         return factory.forEach(VehicleRoute.class)
-                .filter(route -> route.getEnergyStats() != null)
-                .penalizeLong(HardSoftLongScore.ONE_SOFT,
-                        route -> route.getEnergyStats().totalEnergyConsumedJ().longValue())
-                .asConstraint("Minimize Energy Consumption");
+                .filter(route -> route.getEnergyAtDestination() != null && route.getVehicleModel() != null)
+                .penalizeLong(HardSoftLongScore.ONE_SOFT, route -> {
+                    // Batteria alla partenza
+                    double startEnergy = route.getVehicleModel().getCurrentEnergyJ();
+                    // Batteria all'arrivo a destinazione
+                    double endEnergy = route.getEnergyAtDestination();
+
+                    // Sommiamo tutta l'energia ricaricata negli Hub durante questo percorso
+                    double totalRecharged = 0.0;
+                    if (route.getStops() != null) {
+                        for (Stop stop : route.getStops()) {
+                            if (stop instanceof Hub) {
+                                Hub hub = (Hub) stop;
+                                if (hub.getEnergyChargedByVehicle() != null) {
+                                    totalRecharged += hub.getEnergyChargedByVehicle();
+                                }
+                            }
+                        }
+                    }
+
+                    // Il vero consumo lordo del motore:
+                    // (Quello che avevamo + Quello che abbiamo aggiunto) - Quello che ci resta
+                    double grossConsumedEnergy = (startEnergy + totalRecharged) - endEnergy;
+
+                    // Misura di sicurezza: evitiamo che per microscopici arrotondamenti
+                    // dei double il valore diventi < 0
+                    if (grossConsumedEnergy < 0) {
+                        grossConsumedEnergy = 0;
+                    }
+
+                    // Dividiamo per 10.000 per avere uno score leggibile
+                    return (long) (grossConsumedEnergy / 10000.0);
+                })
+                .asConstraint("Minimize Total Energy Consumption");
     }
 }

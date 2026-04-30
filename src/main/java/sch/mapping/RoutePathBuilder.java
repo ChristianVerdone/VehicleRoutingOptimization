@@ -19,52 +19,65 @@ public final class RoutePathBuilder {
         }
 
         // Per questo esempio prendiamo la prima rotta (Single Vehicle scenario)
-        // Se avessi più veicoli, dovresti restituire una mappa o una lista di liste.
         VehicleRoute route = solution.getVehicleRouteList().get(0);
+
+        // Cerchiamo l'orario di partenza nei parametri
+        String startTimeStr = null;
+        if (solution.getRoutingParams() != null && solution.getRoutingParams().getDepartureTime() != null) {
+            startTimeStr = solution.getRoutingParams().getDepartureTime().toString();
+        }
 
         // 1. START NODE
         path.add(createDTO(
                 "START",
                 "DEPOT_START",
                 route.getStart().getLocation(),
-                null, // Start time: potresti metterlo fisso es. 08:00
+                startTimeStr,
+                startTimeStr,
                 (double) route.getVehicleModel().getInitialEnergyJ()
         ));
 
-        // 2. STOPS (La lista è già ordinata da Timefold!)
+        // 2. STOPS
         for (Stop stop : route.getStops()) {
+            String departureTimeStr = null;
+
+            // Se è un Hub, estraiamo l'orario in cui ha finito di caricare ed è ripartito
+            if (stop instanceof Hub && ((Hub) stop).getDepartureTime() != null) {
+                departureTimeStr = ((Hub) stop).getDepartureTime().toString();
+            }
+
             path.add(createDTO(
                     stop.getType().name(), // es. "HUB"
                     stop.getId(),
                     stop.getLocation(),
                     stop.getArrivalTime() != null ? stop.getArrivalTime().toString() : null,
+                    departureTimeStr,      // Orario di ripartenza dopo la ricarica!
                     stop.getEnergyOnArrival()
             ));
         }
 
         // 3. DESTINATION NODE
         if (route.getDestination() != null) {
-            // L'energia alla destinazione è quella calcolata come "rimanente" dopo l'ultimo tratto
-            // Possiamo stimarla sottraendo il consumo totale dall'iniziale,
-            // oppure lasciarla null se vogliamo mostrarla solo sugli Hub.
-            Double finalEnergy = null;
-            if (route.getEnergyStats() != null) {
-                finalEnergy = route.getVehicleModel().getInitialEnergyJ() - route.getEnergyStats().totalEnergyConsumedJ();
-            }
+            // RECUPERO CORRETTO: leggiamo i dati calcolati dal VehicleVariableListener
+            Double finalEnergy = route.getEnergyAtDestination();
+            String arrivalTimeDest = route.getArrivalTimeAtDestination() != null
+                    ? route.getArrivalTimeAtDestination().toString()
+                    : null;
 
             path.add(createDTO(
                     "DESTINATION",
                     "DEPOT_END",
                     route.getDestination().getLocation(),
-                    null, // Arrival time destination: da calcolare se serve
-                    finalEnergy
+                    arrivalTimeDest, // Ora avremo l'orario di arrivo finale!
+                    null,
+                    finalEnergy      // E l'energia residua a fine viaggio!
             ));
         }
 
         return path;
     }
 
-    private static RouteNodeDTO createDTO(String type, String id, Location loc, String arrivalTime, Double energy) {
+    private static RouteNodeDTO createDTO(String type, String id, Location loc, String arrivalTime, String departureTime, Double energy) {
         RouteNodeDTO dto = new RouteNodeDTO();
         dto.setType(type);
         dto.setNodeId(id);
@@ -73,6 +86,7 @@ public final class RoutePathBuilder {
             dto.setLon(loc.getLon());
         }
         dto.setArrivalTime(arrivalTime);
+        dto.setDepartureTime(departureTime); // Impostiamo il nuovo campo
         dto.setEnergyResidua(energy);
         return dto;
     }

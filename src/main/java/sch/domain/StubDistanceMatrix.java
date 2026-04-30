@@ -15,7 +15,7 @@ public class StubDistanceMatrix implements DistanceMatrix {
     public double distance(RouteNode from, RouteNode to) {
         // Se chiediamo la distanza dallo stesso punto allo stesso punto, è 0
         if (from.getNodeId().equals(to.getNodeId())) {
-            return 0.0;
+            return 0L;
         }
 
         // Cerchiamo nella mappa usando la chiave standardizzata

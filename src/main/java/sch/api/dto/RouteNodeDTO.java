@@ -8,6 +8,7 @@ public class RouteNodeDTO {
 
     // Dati calcolati dal Solver
     private String arrivalTime;
+    private String departureTime;
     private Double energyResidua;
 
     public RouteNodeDTO() {}
@@ -27,6 +28,8 @@ public class RouteNodeDTO {
 
     public String getArrivalTime() { return arrivalTime; }
     public void setArrivalTime(String arrivalTime) { this.arrivalTime = arrivalTime; }
+    public String getDepartureTime() { return departureTime; }
+    public void setDepartureTime(String departureTime) { this.departureTime = departureTime; }
 
     public Double getEnergyResidua() { return energyResidua; }
     public void setEnergyResidua(Double energyResidua) { this.energyResidua = energyResidua; }

@@ -32,6 +32,11 @@ public class SOptSolution {
     @PlanningScore
     private HardSoftLongScore score;
 
+    @ValueRangeProvider(id = "rechargePercentageRange")
+    public List<Integer> getRechargePercentageRange() {
+        return List.of(20, 40, 60, 80, 100);
+    }
+
     public SOptSolution() {
     }
 

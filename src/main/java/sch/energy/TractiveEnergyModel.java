@@ -10,12 +10,10 @@ public class TractiveEnergyModel {
     private static final double GRAVITY = 9.81;
     private static final double AIR_DENSITY = 1.225;
 
-    private static final double REGEN_EFFICIENCY = 0.75;
+    private static final double REGEN_EFFICIENCY = 0.70; //ridotto per riflettere perdite reali
     private static final double MAX_REGEN_POWER_W = 50_000;
 
-    public double computeEnergyJ(
-            RoadSegmentData segment,
-            VehicleModel vehicle) {
+    public double computeEnergyJ(RoadSegmentData segment, VehicleModel vehicle) {
 
         double massKg = vehicle.getMassKg();
         double cr = vehicle.getRollingResistanceCoeff();

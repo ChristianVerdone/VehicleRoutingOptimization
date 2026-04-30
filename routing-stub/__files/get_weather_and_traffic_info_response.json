@@ -1,0 +1,17 @@
+{
+  "legs": [
+    {
+      "points": [
+        { "latitude": 52.5301183, "longitude": 13.3061620 },
+        { "latitude": 52.5299000, "longitude": 13.3105000 },
+        { "latitude": 52.5288000, "longitude": 13.3188000 }
+      ],
+      "summary": {
+        "lengthInMeters": 4800,
+        "travelTimeInSeconds": 780,
+        "departureTime": "2026-03-12T08:00:25+01:00",
+        "arrivalTime": "2026-03-12T08:13:25+01:00"
+      }
+    }
+  ]
+}

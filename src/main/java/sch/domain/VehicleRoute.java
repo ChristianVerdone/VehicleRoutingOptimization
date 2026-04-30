@@ -6,6 +6,7 @@ import ai.timefold.solver.core.api.domain.variable.PlanningListVariable;
 import ai.timefold.solver.core.api.domain.variable.ShadowVariable;
 import sch.energy.VehicleVariableListener;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,18 +28,18 @@ public class VehicleRoute {
     // Potresti voler memorizzare qui il costo totale o la durata totale
     // calcolata dal Listener per facilitare lo scoring.
     private Double totalDistanceMeters;
-    /*
-    @ShadowVariable(
-            variableListenerClass = VehicleVariableListener.class,
-            sourceVariableName  = "stops"
-    )*/
-    private RouteEnergyStats energyStats;
 
     @ShadowVariable(
             variableListenerClass = VehicleVariableListener.class,
             sourceVariableName  = "stops"
     )
     private Double energyAtDestination;
+
+    @ShadowVariable(
+            variableListenerClass = VehicleVariableListener.class,
+            sourceVariableName  = "stops"
+    )
+    private LocalDateTime arrivalTimeAtDestination;
 
     public VehicleRoute() {
         // Required by Timefold
@@ -49,6 +50,14 @@ public class VehicleRoute {
         this.vehicleModel = vehicleModel;
         this.start = start;
         this.destination = destination;
+    }
+
+    public LocalDateTime getArrivalTimeAtDestination() {
+        return arrivalTimeAtDestination;
+    }
+
+    public void setArrivalTimeAtDestination(LocalDateTime arrivalTimeAtDestination) {
+        this.arrivalTimeAtDestination = arrivalTimeAtDestination;
     }
 
     public String getId() {
@@ -99,14 +108,6 @@ public class VehicleRoute {
         this.stops = stops;
     }
 
-    public RouteEnergyStats getEnergyStats() {
-        return energyStats;
-    }
-
-    public void setEnergyStats(RouteEnergyStats energyStats) {
-        this.energyStats = energyStats;
-    }
-
     public Double getEnergyAtDestination() {
         return energyAtDestination;
     }
@@ -115,4 +116,3 @@ public class VehicleRoute {
         this.energyAtDestination = energyAtDestination;
     }
 }
-
